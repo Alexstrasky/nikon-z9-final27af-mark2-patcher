@@ -1,0 +1,13 @@
+# Never commit firmware images or build outputs
+*.bin
+*.BIN
+*.dec
+*.payload
+out/
+build/
+z9-out/
+*.precheck.json
+
+# Python
+__pycache__/
+*.py[cod]
