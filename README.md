@@ -172,6 +172,100 @@ The merged firmware (SHA-256 \`7084709a…75fe\`) was verified on a real Nikon Z
 - Modified firmware can brick the camera and may void the warranty. Use at your own risk and keep official firmware for rollback.
 - No Nikon firmware is distributed in this repository; you must supply your own official \`Z_9_0532.bin\`.
 
+---
+
+## 新增：FINAL35-lite（无 Open Gate、无 ProRes LT/Proxy）+ Mark2 v15
+
+### 真机发现：Open Gate 补丁导致相机内无法回放视频
+
+FINAL27_AF + Mark2 v15、纯 FINAL35 以及 FINAL35 + Mark2 v15 在 Z9 上录制的视频，在电脑上可以播放，但在相机内回放时显示「无法显示此文件」；官方 C5.32 录制的视频回放正常。
+
+原因定位：出问题的 `.MOV` 文件的 `moov/udta` 是空的（8 字节），缺少尼康的 `NCDT` 元数据盒；官方样片的 `udta` 中有约 2.39 MB 的 `NCDT`。官方 C5.32 同样无法播放这个缺少 `NCDT` 的文件，说明问题出在录制时没有写入 `NCDT`。
+
+真机 A/B 测试（均在 Z9 上回放）：
+
+| 固件 | 相机内回放 |
+|---|---|
+| 官方 C5.32 | 正常 |
+| 仅 base_v3 | 正常 |
+| base_v3 + 仅冷启动复制边界提升 | 正常 |
+| base_v3 + 边界提升 + log_tone + h265_prores_vft34 + prores_core + flash_fix_b3 + af_models + qdata_models | 正常 |
+| base_v3 + og_slots_labels（扩展字符串池） | 正常 |
+| base_v3 + 全部 7 个 Open Gate 补丁 | 无法显示此文件 |
+
+因此问题来自 `og_slots_labels` 以外的 Open Gate 补丁：`og_dyn_hdr`、`og_slots`、`og_slots_hdr7`、`og_slots_menu`、`nraw41k32_safe`、`k41_32_delta`。这 7 个 Open Gate 补丁在 FINAL27_AF 与 FINAL35 中逐字节相同。没有继续细分到其中某一个补丁，因为上游文档说明 Z9 上的 Open Gate N-RAW 3:2 只有菜单项、实际不生效，所以整体去掉了 Open Gate。
+
+### FINAL35-lite 的内容
+
+- **保留**：`base_v3`、`og_slots_labels`（扩展字符串池和冷启动复制边界提升）、`log_tone`、`h265_prores_vft34` 的 H.265 五档省空间选项及菜单当前行高亮（`prores_ui_row`，按菜单键值判断，去掉两行后无需改动）、`flash_fix_b3`、`af_models`、`qdata_models`、Mark2 v15 自定义快门声。
+- **去掉**：上述 6 个 Open Gate 补丁，以及未完成的 ProRes 422 LT / Proxy（视频文件类型菜单第 4、5 行，键值 `0x30CA`/`0x30CB`；菜单由 17 行变为 15 行，H.265 五档位于第 10–14 行）。
+- **字符串 ID 修正**：`h265_prores_vft34` 引用的字符串 ID `3206..3212` 与 Mark2 占用的 `3206..3226` 冲突，改为 `3246..3252`，29 种语言全部重算。
+
+真机结果：在真实 Nikon Z9 上，相机内视频回放、自定义快门声、H.265 五档菜单和当前行高亮全部正常。输出 SHA-256 `be88e306cbd4a42412b66ec1f15566f4b1a6c9a1a6ab2876f313d281b2f3e521`（101,877,185 字节）。
+
+### 生成与校验
+
+只需要官方 `Z_9_0532.bin`。base_v3、FINAL35-lite 中间固件由 `vendor/z9-firmware-toolkit-v2.1.0-dev/` 中的上游补丁和 feature 文件现场生成；Mark2 v15 默认由附带的上游源码编译（需要 AArch64 交叉编译器），也可以用 `--mark2` 指定自己用上游 Mark2 v15 生成的固件。
+
+```bash
+python3 build_noog_noprores_mark2.py --official /path/Z_9_0532.bin --out /path/outside/repo/Z_9_0532.bin
+# 没有交叉编译器时：
+python3 build_noog_noprores_mark2.py --official /path/Z_9_0532.bin --mark2 /path/mark2_v15/Z_9_0532.bin --out /path/outside/repo/Z_9_0532.bin
+
+python3 verify_final.py --firmware /path/outside/repo/Z_9_0532.bin --official /path/Z_9_0532.bin [--mark2 /path/mark2_v15/Z_9_0532.bin]
+```
+
+预期输出 101,877,185 字节，SHA-256 `be88e306…e521`，校验以 `RESULT: PASS passed 22 fails 0` 结束。输入文件不会被修改，已存在的输出不会被覆盖。刷机与回退步骤同上文。
+
+上游出处不变：base_v3 与 FINAL35 feature 来自 [monolight-33/z9-firmware-toolkit](https://github.com/monolight-33/z9-firmware-toolkit) v2.1.0（MIT），Mark2 v15 来自 [s3lemming/z9-firmware-patch](https://github.com/s3lemming/z9-firmware-patch)（GPL-3.0-or-later）。
+
+---
+
+## New: FINAL35-lite (no Open Gate, no ProRes LT/Proxy) + Mark2 v15
+
+### Real-camera finding: the Open Gate patches break in-camera video playback
+
+Videos recorded on the Z9 with FINAL27_AF + Mark2 v15, with pure FINAL35, or with FINAL35 + Mark2 v15 play on a computer but show 「无法显示此文件」 ("cannot display this file") during in-camera playback. Videos recorded with official C5.32 play back normally.
+
+The affected `.MOV` files have an empty 8-byte `moov/udta` and are missing the Nikon `NCDT` metadata box, while an official recording carries about 2.39 MB of `NCDT` in `udta`. Official C5.32 also cannot play the file without `NCDT`, so the `NCDT` was never written while recording.
+
+Real-camera A/B tests (playback checked on the Z9):
+
+| Firmware | In-camera playback |
+|---|---|
+| official C5.32 | OK |
+| base_v3 only | OK |
+| base_v3 + cold-start copy bound lift only | OK |
+| base_v3 + bound lift + log_tone + h265_prores_vft34 + prores_core + flash_fix_b3 + af_models + qdata_models | OK |
+| base_v3 + og_slots_labels (extended string pool) | OK |
+| base_v3 + all 7 Open Gate patches | "cannot display this file" |
+
+The failure therefore comes from the Open Gate patches other than `og_slots_labels`: `og_dyn_hdr`, `og_slots`, `og_slots_hdr7`, `og_slots_menu`, `nraw41k32_safe`, `k41_32_delta`. All 7 Open Gate patches are byte-identical between FINAL27_AF and FINAL35. The exact single patch among those 6 was not isolated, because Open Gate was dropped as a whole: upstream documents that Open Gate N-RAW 3:2 on the Z9 only adds menu entries and does not actually work.
+
+### What FINAL35-lite contains
+
+- **Kept**: `base_v3`, `og_slots_labels` (extended string pool and cold-start copy bound lift), `log_tone`, the H.265 5-tier space-saving options from `h265_prores_vft34` with the current-row highlight (`prores_ui_row`, which keys on the menu item key and needed no change after removing two rows), `flash_fix_b3`, `af_models`, `qdata_models`, and the Mark2 v15 custom shutter sound.
+- **Dropped**: the 6 Open Gate patches above, and the unfinished ProRes 422 LT / Proxy rows (Video file type rows 4 and 5, keys `0x30CA`/`0x30CB`; the menu goes from 17 to 15 rows, with the H.265 tiers at rows 10–14).
+- **String-ID fix**: string IDs `3206..3212` referenced by `h265_prores_vft34` collided with Mark2's range `3206..3226`; they are moved to `3246..3252` and recomputed for all 29 languages.
+
+Real-camera result: on a real Nikon Z9, in-camera video playback, the custom shutter sound, the H.265 5-tier menu and the row highlight all work. Output SHA-256 `be88e306cbd4a42412b66ec1f15566f4b1a6c9a1a6ab2876f313d281b2f3e521` (101,877,185 bytes).
+
+### Build and verify
+
+Only the official `Z_9_0532.bin` is required. base_v3 and the FINAL35-lite intermediate are regenerated from the upstream patch and feature files in `vendor/z9-firmware-toolkit-v2.1.0-dev/`. Mark2 v15 is rebuilt from the vendored upstream source by default (needs the AArch64 cross toolchain), or you can pass a Mark2 v15 firmware you built yourself with `--mark2`.
+
+```bash
+python3 build_noog_noprores_mark2.py --official /path/Z_9_0532.bin --out /path/outside/repo/Z_9_0532.bin
+# without the cross toolchain:
+python3 build_noog_noprores_mark2.py --official /path/Z_9_0532.bin --mark2 /path/mark2_v15/Z_9_0532.bin --out /path/outside/repo/Z_9_0532.bin
+
+python3 verify_final.py --firmware /path/outside/repo/Z_9_0532.bin --official /path/Z_9_0532.bin [--mark2 /path/mark2_v15/Z_9_0532.bin]
+```
+
+Expected: 101,877,185 bytes, SHA-256 `be88e306…e521`, and the verification ending with `RESULT: PASS passed 22 fails 0`. Inputs are never modified and an existing output is never overwritten. Flashing and rollback are the same as described above.
+
+Upstream credits are unchanged: base_v3 and the FINAL35 features come from [monolight-33/z9-firmware-toolkit](https://github.com/monolight-33/z9-firmware-toolkit) v2.1.0 (MIT); Mark2 v15 comes from [s3lemming/z9-firmware-patch](https://github.com/s3lemming/z9-firmware-patch) (GPL-3.0-or-later).
+
 ## License
 
 GPL-3.0-or-later (see [LICENSE](LICENSE)), because the vendored Mark2 v15 source is GPL-3.0-or-later. The vendored z9-firmware-toolkit files remain under the MIT License (\`vendor/z9-firmware-toolkit/LICENSE\`).
