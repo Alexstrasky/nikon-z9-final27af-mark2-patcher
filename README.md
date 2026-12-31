@@ -266,6 +266,62 @@ Expected: 101,877,185 bytes, SHA-256 `be88e306…e521`, and the verification end
 
 Upstream credits are unchanged: base_v3 and the FINAL35 features come from [monolight-33/z9-firmware-toolkit](https://github.com/monolight-33/z9-firmware-toolkit) v2.1.0 (MIT); Mark2 v15 comes from [s3lemming/z9-firmware-patch](https://github.com/s3lemming/z9-firmware-patch) (GPL-3.0-or-later).
 
+
+## 新增：录像时长上限 v2 与长片机内回放修复 v3
+
+在 FINAL35-lite + Mark2 v15 固件（SHA-256 `be88e306…e521`）之上，追加单段录像时长补丁。本仓库只附补丁脚本和说明，不附任何固件。
+
+### v2：解除 125 分钟录制上限
+- 原固件单段录像在 125 分钟（7,500,000 ms）停止。v1 只改了界面计时和会话停止（Layer 1，`0x40727180`），实测文件仍在 7500.493 秒停止写入。
+- v2（`reclimit-360min-v2/patch_reclimit_v2.py`）同时修改三层：
+  - Layer 1：界面计时与 MOVR/PRRS 会话停止，`0x40727180`，125 分钟改为 360 分钟；
+  - Layer 2：MOVR/PRRS 写入器的 max_frames 上限，`0x40727364`，125m01s 改为 360m01s；
+  - Layer 3：MOV 写入器动态采样表缓冲的 8 处调用点，126 分钟（19.21 MiB）改为 362 分钟（55.06 MiB）。
+- 实机结果（2026-12-31）：v2 可以录制超过 125 分钟（`Z91_3382.MOV` 录到 159.36 分钟，文件结构完整），但超过约 125 分钟的文件在相机内无法回放，只能在电脑上查看；未超过 125 分钟的文件机内回放正常。
+
+### v3：超过 125 分钟的长片可在机内回放
+- 根因：机内回放 demuxer 的建表函数 `0x40cec4d0` 把音频轨和元数据轨的 chunk 数上限硬编码为 **15,750**（约 126 分钟）。`Z91_3382.MOV` 的音频轨有 19,105 个 chunk，超过上限后返回错误码 6，被拒绝回放。
+- 修复（Layer 4，`reclimit-360min-v3/patch_reclimit_v3.py`）：在原有 demuxer 结构体（总大小 `0x3955f8`）内部重划视频、音频、元数据三张 chunk 表，音频/元数据上限由 15,750 提到 **45,250**（约 360 分钟），视频表相应调整为 848,197。共改 **12 条指令**（`0x40cec4d0` 建表 8 条，`0x40ce8030` 查表 4 条），不增加内存。v3 同时包含 v2 的 Layers 1+2+3。
+- 实机验证（2026-12-31，Ming 确认）：刷入 v3 后，录制可以超过 125 分钟，超过 125 分钟的长片在相机内可以回放。
+- 输出 SHA-256：v2 `8c0790a4b13f5ae8052bd296aee1737ce0bc292a5361409af0a47226bcf34b7f`，v3 `8f07c605dddb7da0b3ae45a7e4d429a78530cd30fef970abc07c52770332a3a4`（均为 101,877,185 字节）。
+
+### 用法
+先按上文生成 FINAL35-lite + Mark2 v15 固件，再对其打补丁。`--tools` 需指向同一个同时含有 `decrypt_firmware.py`、`repack_firmware.py`、`nikon_key.json`、`sig_z9.json` 的目录；`vendor/z9-firmware-toolkit/tools/` 正好满足：
+
+```bash
+python3 build_noog_noprores_mark2.py --official /path/Z_9_0532.bin --out /path/outside/repo/base_lite.bin
+python3 reclimit-360min-v3/patch_reclimit_v3.py --in /path/outside/repo/base_lite.bin --tools vendor/z9-firmware-toolkit/tools --out /path/outside/repo/Z_9_0532.bin
+# v2（只有录制上限，长片不能机内回放）：
+python3 reclimit-360min-v2/patch_reclimit_v2.py --in /path/outside/repo/base_lite.bin --tools vendor/z9-firmware-toolkit/tools --out /path/outside/repo/Z_9_0532_v2.bin
+```
+
+详细说明见 `reclimit-360min-v2/README_RECLIMIT_V2.md` 和 `reclimit-360min-v3/README_RECLIMIT_V3.md`。
+
+## New: recording-limit patch v2 and long-clip in-camera playback fix v3
+
+Single-clip recording patches applied on top of the FINAL35-lite + Mark2 v15 firmware (SHA-256 `be88e306…e521`). This repository ships only the patch scripts and notes, no firmware.
+
+### v2: removes the 125-minute recording limit
+- Stock firmware stops a single clip at 125 min (7,500,000 ms). v1 changed only the UI timer / session stop (Layer 1, `0x40727180`), and test files still stopped writing at 7500.493 s.
+- v2 (`reclimit-360min-v2/patch_reclimit_v2.py`) changes three layers: Layer 1 UI timer and MOVR/PRRS session stop at `0x40727180` (125 -> 360 min); Layer 2 MOVR/PRRS writer max_frames ceiling at `0x40727364` (125m01s -> 360m01s); Layer 3 eight call sites of the MOV writer dynamic sample-table buffer (126 min / 19.21 MiB -> 362 min / 55.06 MiB).
+- Real-camera result (2026-12-31): v2 records past 125 min (`Z91_3382.MOV` reached 159.36 min with an intact structure), but files longer than about 125 min could not be played back in the camera and had to be viewed on a computer; shorter files played back in the camera normally.
+
+### v3: long clips over 125 minutes play back in the camera
+- Root cause: `build_chunk_tables` (`0x40cec4d0`) in the in-camera playback demuxer hard-codes the audio and metadata chunk-count limit at **15,750** (about 126 min). `Z91_3382.MOV` has 19,105 audio chunks, so the demuxer returned error 6 and refused playback.
+- Fix (Layer 4, `reclimit-360min-v3/patch_reclimit_v3.py`): repartition the video, audio and metadata chunk tables inside the existing demuxer struct (total size `0x3955f8`), raising the audio/metadata limit from 15,750 to **45,250** (about 360 min); the video table becomes 848,197. **12 instructions** change (8 in `0x40cec4d0`, 4 in `0x40ce8030`), with no extra memory. v3 also includes v2 Layers 1+2+3.
+- Real-camera verification (2026-12-31, confirmed by the camera owner): with v3 the camera records past 125 minutes and plays such long clips back in the camera.
+- Output SHA-256: v2 `8c0790a4b13f5ae8052bd296aee1737ce0bc292a5361409af0a47226bcf34b7f`, v3 `8f07c605dddb7da0b3ae45a7e4d429a78530cd30fef970abc07c52770332a3a4` (both 101,877,185 bytes).
+
+### Usage
+Build the FINAL35-lite + Mark2 v15 firmware as described above, then patch it. `--tools` must point to one directory that contains `decrypt_firmware.py`, `repack_firmware.py`, `nikon_key.json` and `sig_z9.json` together; `vendor/z9-firmware-toolkit/tools/` does:
+
+```bash
+python3 build_noog_noprores_mark2.py --official /path/Z_9_0532.bin --out /path/outside/repo/base_lite.bin
+python3 reclimit-360min-v3/patch_reclimit_v3.py --in /path/outside/repo/base_lite.bin --tools vendor/z9-firmware-toolkit/tools --out /path/outside/repo/Z_9_0532.bin
+```
+
+See `reclimit-360min-v2/README_RECLIMIT_V2.md` and `reclimit-360min-v3/README_RECLIMIT_V3.md` for details.
+
 ## License
 
 GPL-3.0-or-later (see [LICENSE](LICENSE)), because the vendored Mark2 v15 source is GPL-3.0-or-later. The vendored z9-firmware-toolkit files remain under the MIT License (\`vendor/z9-firmware-toolkit/LICENSE\`).
